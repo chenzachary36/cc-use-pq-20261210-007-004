@@ -2,11 +2,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { assertCapacity, inventory, usage } from './capacity.js';
 import { identifier, reject } from './errors.js';
 import { verifyJourney } from './invariants.js';
-import { book, rebook, handover, cancel, nextMove, startOf } from './journey.js';
+import { book, rebook, handover, cancel, gate, nextMove, startOf, suffixStart } from './journey.js';
 import { itineraries, originOf, shipment } from '../network/itinerary.js';
 import { createSchedule, indexSchedule } from '../network/schedule.js';
 
-const transitions = { rebook, handover, cancel };
+const transitions = { rebook, handover, cancel, gate };
 
 function operationSignature(action, id, input) {
   function canonical(value) {
@@ -50,10 +50,13 @@ export function openDesk(path, fixture = createSchedule()) {
   function preview(input) {
     const row = input.id ? get(identifier(input.id, '派运编号')) : null;
     const cargo = row ? row.cargo : shipment(input.cargo ?? {}, schedule);
-    const start = row ? startOf(row) : originOf(cargo);
+    let start;
+    if (!row) start = originOf(cargo);
+    else if (input.anchor && (input.anchor.cid || input.anchor.leg)) start = suffixStart(row, input.anchor);
+    else start = startOf(row);
     return {
       ...itineraries(index, usage(rows(), row?.id), cargo, start),
-      ...(row && { version: row.version }),
+      ...(row && { version: row.version, anchor: input.anchor ?? null }),
     };
   }
 

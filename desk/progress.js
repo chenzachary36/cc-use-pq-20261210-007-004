@@ -1,31 +1,9 @@
-import { eventNames } from '../dispatch/evidence.js';
-import { minuteLabel, modes } from '../network/schedule.js';
+import { minuteLabel } from '../network/schedule.js';
 import { commit, read } from './client.js';
-import { handoffForm } from './handoff-form.js';
-import { routeList } from './route-cards.js';
-import { button, byPlace, el, field, heading, link, notice, panel, status, table, withPending } from './ui.js';
+import { nightDeskCard } from './night-card.js';
+import { button, el, field, heading, link, notice, panel, status, withPending } from './ui.js';
 
-const movements = { planned: '待装载', in_transit: '在途', received: '已签收', released: '已释放' };
-const timeOrEmpty = value => value == null ? '—' : minuteLabel(value);
-
-export function evidenceTables(row, layout) {
-  const place = byPlace(layout);
-  const events = row.events.map(event => [
-    event.sequence, eventNames[event.type], timeOrEmpty(event.at), place(event.facility),
-    event.leg ?? event.legs?.join(' / '), event.evidence ?? event.reason, event.released?.join(' / '),
-  ]);
-  const legs = row.moves.map(move => [
-    move.leg.id, modes[move.leg.mode], place(move.leg.from) + ' → ' + place(move.leg.to),
-    timeOrEmpty(move.leg.cutoff), timeOrEmpty(move.leg.arrive), movements[move.status],
-    timeOrEmpty(move.loaded), timeOrEmpty(move.received),
-  ]);
-  return [
-    panel(table('班次及实际交接', ['班次', '方式', '区间', '接货截止', '计划到达', '状态', '实装', '实收'], legs)),
-    panel(table('现场证据', ['顺序', '办理', '时间', '场站', '班次', '凭证', '已释放'], events)),
-  ];
-}
-
-function replanning(row, context, apply) {
+function replanning(d, context, apply) {
   const region = el('div', { class: 'stack' });
   const feedback = el('div', { 'aria-live': 'polite' });
   const setup = button('检查可接续班次', { class: 'secondary' });
@@ -33,14 +11,17 @@ function replanning(row, context, apply) {
     region.replaceChildren(notice('正在核对可接续班次…'));
     feedback.replaceChildren();
     try {
-      const preview = await read('preview', { signal: context.signal, payload: { id: row.id } });
+      const preview = await read('preview', { signal: context.signal, payload: { id: d.id } });
       if (context.signal.aborted) return;
-      if (preview.version !== row.version) {
+      if (preview.version !== d.version) {
         feedback.replaceChildren(notice('办理记录已经更新，请刷新后继续。', true));
         region.replaceChildren();
         return;
       }
-      region.replaceChildren(...routeList(preview, context.layout, async (route) => {
+      const layout = context.layout ?? await read('layout', { signal: context.signal });
+      const { routeList } = await import('./route-cards.js');
+      if (context.signal.aborted) return;
+      region.replaceChildren(...routeList(preview, layout, async (route) => {
         await apply('rebook', { route: route.key }, feedback);
         region.replaceChildren();
       }, '确认接续'));
@@ -49,14 +30,14 @@ function replanning(row, context, apply) {
       region.replaceChildren();
     }
   }));
-  const missed = row.connections.at(-1);
-  const explanatory = row.state === 'needs_replan'
+  const missed = d.missed;
+  const explanatory = d.state === 'needs_replan' && missed
     ? '本站换装完成时间为 ' + minuteLabel(missed.ready) + '，已超过原接货截止 ' + minuteLabel(missed.cutoff) + '。原后续舱位已释放。'
-    : '调整方案时，原待装载舱位会在新方案锁定后释放。';
+    : '调整方案时，原待装载舱位会在新方案锁定后释放；已入闸核对且仍有效的本站承诺按承诺编号保留。';
   return panel(el('h2', {}, '调整联运'), notice(explanatory), setup, feedback, region);
 }
 
-function cancellation(apply, messages) {
+function cancellation(d, apply, messages) {
   const input = el('input', { name: 'reason', required: true, maxlength: '120' });
   const submit = button('释放待装舱位', { type: 'submit', class: 'secondary' });
   const form = el('form', {}, field('撤回说明', input), el('div', { class: 'form-actions' }, submit));
@@ -67,19 +48,44 @@ function cancellation(apply, messages) {
   return panel(el('details', {}, el('summary', {}, '撤回此派运'), form), messages);
 }
 
+function historySection(id, eventCount, adjustments, { signal, autoOpen }) {
+  const slot = el('div', { 'data-history-slot': '' });
+  const details = el('details', { class: 'history-details' },
+    el('summary', {}, '历史办理与时间核查（' + eventCount + ' 条事实 · ' + adjustments + ' 次调整）'),
+    slot);
+  let mounted = false;
+  async function mount() {
+    if (mounted) return;
+    mounted = true;
+    try {
+      const { mountHistory } = await import('./history-panel.js');
+      if (signal.aborted) return;
+      await mountHistory(slot, id, { signal });
+    } catch (error) {
+      if (!signal.aborted) slot.replaceChildren(notice(error.message, true));
+    }
+  }
+  details.addEventListener('toggle', () => {
+    if (details.open) mount();
+  });
+  if (autoOpen) {
+    details.open = true;
+    queueMicrotask(mount);
+  }
+  return details;
+}
+
 export async function show(context) {
-  const { layout, id, signal, refresh } = context;
-  const row = await read('journeys/' + id, { signal });
+  const { id, signal, refresh } = context;
+  const d = await read('journeys/' + id + '/desk', { signal });
   const messages = el('div', { 'aria-live': 'polite' });
-  const move = row.moves.find(item => item.status === 'in_transit' || item.status === 'planned');
-  const firstMove = !row.moves.some(item => item.status === 'received');
   let locked = false;
 
   async function apply(command, body, channel) {
     if (locked) return;
     locked = true;
     try {
-      await commit('journeys/' + id + '/' + command, { version: row.version, ...body });
+      await commit('journeys/' + id + '/' + command, { version: d.version, ...body });
       if (!signal.aborted) await refresh({ focus: true });
     } catch (error) {
       if (signal.aborted) return;
@@ -91,22 +97,25 @@ export async function show(context) {
     }
   }
 
-  const actions = [
-    move && handoffForm(row, move, layout, apply, messages),
-    ['booked', 'needs_replan'].includes(row.state) && replanning(row, context, apply),
-    row.state === 'booked' && firstMove && cancellation(apply, el('div')),
-  ].filter(Boolean);
-  const names = byPlace(layout);
-  const delivered = row.delivery
-    ? notice('实际送达 ' + minuteLabel(row.delivery.at) + (row.delivery.late ? '，已超最晚抵达时间。' : '，在要求时间内。'))
+  const deliveredNotice = d.state === 'delivered' && d.delivery
+    ? notice('实际送达 ' + minuteLabel(d.delivery.at) + (d.delivery.late ? '，已超最晚抵达时间。' : '，在要求时间内。')
+      + ' 两岗已生效事实与原舱位保留在历史和 CSV 中。')
     : null;
+
+  const actions = [
+    nightDeskCard(d, apply, messages, () => refresh({ focus: true })),
+    ['booked', 'needs_replan'].includes(d.state) && replanning(d, context, apply),
+    d.state === 'booked' && !d.hasReceived && cancellation(d, apply, el('div')),
+  ].filter(Boolean);
+
   return [
-    heading(row.cargo.label, status(row.state),
-      names(row.cargo.origin) + ' → ' + names(row.cargo.destination) + ' · 最晚抵达 ' + minuteLabel(row.cargo.due)),
-    ...(delivered ? [delivered] : []),
+    heading(d.label, status(d.state),
+      d.originLabel + ' → ' + d.destinationLabel + ' · 最晚抵达 ' + minuteLabel(d.due)),
+    ...(deliveredNotice ? [deliveredNotice] : []),
     ...actions,
-    ...evidenceTables(row, layout),
-    el('div', { class: 'form-actions' }, link('下载交接证据 CSV', '/api/journeys/' + id + '/evidence.csv', 'button secondary'),
+    historySection(id, d.eventCount, d.adjustments, { signal, autoOpen: Boolean(context.history) }),
+    el('div', { class: 'form-actions' },
+      link('下载交接证据 CSV', '/api/journeys/' + id + '/evidence.csv', 'button secondary'),
       link('返回交接记录', '#')),
   ];
 }

@@ -27,7 +27,11 @@ function installObservers() {
   window.deskObservations = { shifts: [], long: [] };
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
-      window.deskObservations.shifts.push({ at: entry.startTime, value: entry.value, afterInput: entry.hadRecentInput });
+      const inDesk = Boolean(entry.sources?.some(source => {
+        const node = source.node;
+        return node && typeof node.closest === 'function' && node.closest('[data-night-desk]');
+      }));
+      window.deskObservations.shifts.push({ at: entry.startTime, value: entry.value, afterInput: entry.hadRecentInput, inDesk });
     }
   }).observe({ type: 'layout-shift', buffered: true });
   new PerformanceObserver((list) => {
@@ -83,9 +87,12 @@ export async function profilePage(browser, mobile) {
     phases.push({
       name, activeMs: readings.activeMs,
       layoutShift: Number(readings.shifts.filter(item => !item.afterInput).reduce((sum, item) => sum + item.value, 0).toFixed(5)),
+      deskShift: Number(readings.shifts.filter(item => !item.afterInput && item.inDesk).reduce((sum, item) => sum + item.value, 0).toFixed(5)),
+      shiftCount: readings.shifts.filter(item => !item.afterInput).length,
       longTasks: readings.long.map(({ duration }) => Math.round(duration)),
       ...summarizeResources(readings.rows, previous),
     });
+    return phases.at(-1);
   }
 
   async function finish() {

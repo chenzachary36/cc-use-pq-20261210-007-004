@@ -1,4 +1,12 @@
+import { randomUUID } from 'node:crypto';
+
 import { reject } from './errors.js';
+
+// 同一班次（leg.id）在解除后可能被重新订回，每次锁定都生成独立的舱位承诺编号。
+// 入闸核对与装载事实都绑定 cid，不能只凭班次名认定是同一份承诺。
+export function commitmentId() {
+  return 'c' + randomUUID().replace(/-/g, '').slice(0, 12);
+}
 
 export function usage(rows, exempt = null) {
   const total = new Map();
@@ -32,6 +40,7 @@ export function allocate(context, cargo, start, key, exempt) {
   const route = routes.find(item => item.key === key);
   if (!route) reject('route_changed', '所选班次已无法办理，请重新检查联运方案', 409, { notices });
   return route.legs.map(({ id, from, to, mode, cutoff, depart, arrive }) => ({
+    cid: commitmentId(),
     leg: { id, from, to, mode, cutoff, depart, arrive }, status: 'planned',
   }));
 }

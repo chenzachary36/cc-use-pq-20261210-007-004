@@ -13,16 +13,26 @@ let cachedLayout;
 let active;
 
 function locationRoute() {
-  const [view, id] = location.hash.slice(1).split('/');
-  const valid = Object.hasOwn(loaders, view) && (view !== 'journey' || /^[a-f0-9-]{36}$/.test(id));
-  return valid ? { view, id } : { view: 'board' };
+  const hashParts = location.hash.slice(1).split('/');
+  const [view, id, extra] = hashParts;
+  if (view) {
+    const valid = Object.hasOwn(loaders, view)
+      && (view !== 'journey' || /^[a-f0-9-]{36}$/.test(id));
+    if (!valid) return { view: 'board' };
+    return { view, id, history: view === 'journey' && extra === 'history' };
+  }
+  // 路径式旧详情地址 /journey/<uuid> 同样直接打开派运详情。
+  const pathMatch = location.pathname.match(/^\/journey\/([a-f0-9-]{36})$/);
+  if (pathMatch) return { view: 'journey', id: pathMatch[1], history: false, path: true };
+  return { view: 'board' };
 }
 
 async function navigate({ focus = false } = {}) {
   active?.abort();
   active = new AbortController();
   const { signal } = active;
-  const { view, id } = locationRoute();
+  const route = locationRoute();
+  const { view, id } = route;
   workspace.setAttribute('aria-busy', 'true');
   workspace.replaceChildren(notice('正在加载工作区…'));
   for (const item of document.querySelectorAll('[data-nav]')) {
@@ -30,13 +40,18 @@ async function navigate({ focus = false } = {}) {
     else item.removeAttribute('aria-current');
   }
   try {
+    // 派运详情首屏只依赖 /journeys/:id/desk 内联的站名与时间，
+    // 布局表在新建/网络/看板页和详情内的接续调整时才需要。
+    const layoutPromise = view === 'journey'
+      ? Promise.resolve(cachedLayout ?? null)
+      : (cachedLayout ?? read('layout', { signal }));
     const [layout, page] = await Promise.all([
-      cachedLayout ?? read('layout', { signal }),
+      layoutPromise,
       view === 'board' ? { show: board } : loaders[view](),
     ]);
     if (signal.aborted) return;
-    cachedLayout = layout;
-    const content = await page.show({ layout, id, signal, refresh: navigate });
+    if (layout) cachedLayout = layout;
+    const content = await page.show({ layout, id, signal, refresh: navigate, history: route.history });
     if (signal.aborted) return;
     workspace.replaceChildren(...content);
     if (focus) workspace.focus();

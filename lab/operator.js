@@ -41,5 +41,16 @@ export async function downloadCsv(page, label, id) {
   for await (const chunk of reader) chunks.push(chunk);
   const data = Buffer.concat(chunks).toString();
   assert.ok(data.includes(label));
-  return data.replaceAll(id, '<派运编号>');
+  // 派运编号与每次锁定生成的承诺编号都是合成随机标识，跨 split/single 两套服务需归一化后再比对业务链。
+  return data.replaceAll(id, '<派运编号>').replace(/c[0-9a-f]{12}/g, '<承诺编号>');
+}
+
+// 详情首屏优先展示当前两岗办理台，完整台账与现场证据在“历史办理”折叠区内按需加载。
+export async function openHistory(page) {
+  const summary = page.locator('.history-details > summary', { hasText: '历史办理与时间核查' });
+  if (await summary.count() && !(await page.locator('.history-details').evaluate(node => node.open))) {
+    await summary.click();
+  }
+  await page.getByRole('table', { name: '班次及实际交接' }).waitFor();
+  await page.getByRole('table', { name: '现场证据' }).waitFor();
 }

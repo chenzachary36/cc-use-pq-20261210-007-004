@@ -8,7 +8,8 @@
     "start": "node server/index.js",
     "build": "node lab/bundle.js",
     "test": "node --test tests/*.test.js",
-    "acceptance": "node lab/compare.js"
+    "acceptance": "node lab/compare.js",
+    "night": "node lab/night.js"
   },
   "dependencies": { "playwright-core": "1.56.0", "rollup": "3.29.5" }
 }

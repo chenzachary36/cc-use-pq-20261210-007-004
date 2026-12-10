@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { booking, downloadCsv, enter, handoff, ready, route } from './operator.js';
+import { booking, downloadCsv, enter, handoff, openHistory, ready, route } from './operator.js';
 
 const original = 'T11 R21 S31';
 const fallback = 'R22 S32';
@@ -28,6 +28,7 @@ export async function standard({ page, stage, finish }, base) {
     await handoff(page, label, '登记装载', 450, '澄江入闸核验', 'in_transit');
     await handoff(page, label, '登记签收', 565, '双湾实际签收', 'needs_replan');
     assert.match(await page.getByRole('main').textContent(), /原后续舱位已释放/);
+    await openHistory(page);
     const table = page.getByRole('table', { name: '班次及实际交接' });
     assert.match(await table.getByRole('row').filter({ hasText: 'S31' }).textContent(), /已释放/);
   });
@@ -58,6 +59,7 @@ export async function standard({ page, stage, finish }, base) {
     await kept.getByRole('link', { name: id.slice(0, 8) }).click();
     await ready(page, label);
     assert.equal(await page.locator('[data-state]').getAttribute('data-state'), 'delivered');
+    await openHistory(page);
   });
   const profile = await finish();
   assert.deepEqual(profile.errors, []);
@@ -98,6 +100,7 @@ export async function contender({ page, stage, finish }, base, other) {
     await booking(page, label, next);
     const validViewport = await page.evaluate(() => document.documentElement.scrollWidth === window.innerWidth);
     assert.equal(validViewport, true);
+    await openHistory(page);
     const rows = page.getByRole('table', { name: '班次及实际交接' }).getByRole('row');
     assert.equal(await rows.count(), 3);
   });

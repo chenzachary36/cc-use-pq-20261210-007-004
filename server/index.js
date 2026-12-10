@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { openDesk } from '../dispatch/store.js';
 import { DeskError, reject } from '../dispatch/errors.js';
 import { api } from './api.js';
+import { chooseEncoding, encodeBody, encodingHeaders } from './encoding.js';
 
 const outputs = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -13,15 +14,19 @@ const outputs = new Map([
 ]);
 const asset = /^\/assets\/[\w.-]+\.js$/;
 
-async function staticFile(response, root, path) {
+async function staticFile(request, response, root, path) {
   const file = outputs.get(path) ?? (asset.test(path) ? [path.slice(1), 'text/javascript; charset=utf-8'] : null);
   if (!file) reject('unknown_page', '找不到页面', 404);
   const [name, contentType] = file;
-  const data = await readFile(join(root, name));
+  const raw = await readFile(join(root, name));
+  const encoding = chooseEncoding(request);
+  const { data, encoding: used } = encodeBody(raw, encoding);
   response.writeHead(200, {
     'Content-Type': contentType,
+    'Content-Length': data.length,
     'Cache-Control': asset.test(path) ? 'public, max-age=31536000, immutable' : 'no-cache',
     'X-Content-Type-Options': 'nosniff',
+    ...encodingHeaders(used),
   });
   response.end(data);
 }
@@ -34,7 +39,9 @@ export function makeServer({ root, database = ':memory:', fixture }) {
       if (url.pathname.startsWith('/api/')) {
         await api(desk, request, response, url);
       } else if (request.method === 'GET') {
-        await staticFile(response, root, url.pathname);
+        // 旧的片段地址 #journey/<id> 由前端哈希路由处理；同时允许路径式详情地址直接打开。
+        const pagePath = /^\/journey\/[0-9a-f-]{36}$/.test(url.pathname) ? '/' : url.pathname;
+        await staticFile(request, response, root, pagePath);
       } else {
         reject('method', '该入口不支持此操作', 405);
       }
